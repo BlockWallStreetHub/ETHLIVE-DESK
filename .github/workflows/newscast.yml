@@ -1,0 +1,35 @@
+name: Newscast
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: newscast
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install sherpa-onnx soundfile numpy
+      - name: Get the voice model
+        run: |
+          mkdir model
+          curl -sSfL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2 | tar xj -C model
+      - name: Record the newscast
+        env:
+          VOICE_SAMPLE: ${{ secrets.VOICE_SAMPLE }}
+        run: python news_voice.py
+      - name: Publish (keeps only the newest recording)
+        run: |
+          cd out
+          git init -q -b audio
+          git config user.name newscast
+          git config user.email newscast@users.noreply.github.com
+          git add newscast.mp3 newscast.json
+          git commit -qm newscast
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" audio
