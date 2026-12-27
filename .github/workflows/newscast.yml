@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install sherpa-onnx soundfile numpy
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg && pip install sherpa-onnx soundfile numpy
       - name: Get the voice model
         run: |
           mkdir model
