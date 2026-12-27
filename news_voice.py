@@ -46,15 +46,47 @@ def headlines(limit=8, skip=()):
             print('skipped', source, e)
     return [(s, t, d) for _, s, t, d in sorted(found, reverse=True)[:limit]]
 
+PRICE_LINES = {}  # each price sentence -> the numbers that must be heard in it
+
+ONES = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split()
+TENS = '_ _ twenty thirty forty fifty sixty seventy eighty ninety'.split()
+
+def say_number(n):
+    """Whole numbers in words, because the voice stumbles over digits."""
+    if n < 20:
+        return ONES[n]
+    if n < 100:
+        return TENS[n // 10] + (' ' + ONES[n % 10] if n % 10 else '')
+    for size, name in ((1000000, 'million'), (1000, 'thousand'), (100, 'hundred')):
+        if n >= size:
+            rest = n % size
+            return say_number(n // size) + ' ' + name + (' ' + say_number(rest) if rest else '')
+
+def price_line(name, last, opened):
+    change = (last / opened - 1) * 100
+    if last >= 100:
+        price, must = say_number(round(last)) + ' dollars', [{round(last)}]
+    else:
+        whole, cents = divmod(round(last * 100), 100)
+        parts = ([say_number(whole) + ' dollars'] if whole else []) + ([say_number(cents) + ' cents'] if cents or not whole else [])
+        price = ' and '.join(parts)
+        value = (whole * 100 + cents) / 100
+        must = [{value, cents} if not whole else {value, whole}]
+        if whole and cents:
+            must.append({value, cents})
+    tenths = round(abs(change) * 10)
+    moved = say_number(tenths // 10) + ' point ' + say_number(tenths % 10)
+    must.append({tenths / 10})
+    text = f"{name} is at {price}, {'up' if change >= 0 else 'down'} {moved} percent."
+    PRICE_LINES[text] = must
+    return text
+
 def market():
     said = []
     for symbol, name in [('BTC', 'Bitcoin'), ('ETH', 'Ethereum'), ('SOL', 'Solana'), ('XRP', 'X R P'), ('HYPE', 'Hyperliquid')]:
         try:
             d = json.loads(get(f'https://api.exchange.coinbase.com/products/{symbol}-USD/stats'))
-            last, opened = float(d['last']), float(d['open'])
-            change = (last / opened - 1) * 100
-            price = f'{round(last):,}' if last >= 100 else f'{last:.2f}'
-            said.append(f"{name} is at {price} dollars, {'up' if change >= 0 else 'down'} {abs(change):.1f} percent.")
+            said.append(price_line(name, float(d['last']), float(d['open'])))
         except Exception as e:
             print('no price', symbol, e)
     if said:
@@ -91,7 +123,7 @@ def pieces(line, limit=110):
     """Short pieces are far less likely to break down than long ones."""
     out = []
     for sentence in re.split(r'(?<=[.!?]) +', line):
-        while len(sentence) > limit:
+        while len(sentence) > limit and sentence not in PRICE_LINES:
             cut = sentence.rfind(', ', 30, limit) + 1
             if cut <= 0:
                 cut = sentence.rfind(' ', 30, limit)
@@ -103,7 +135,7 @@ def pieces(line, limit=110):
             out.append(sentence)
     joined = []
     for part in out:  # very short pieces come out badly, so attach them to a neighbour
-        if joined and (len(joined[-1]) < 40 or len(part) < 25) and len(joined[-1]) + len(part) < 160:
+        if joined and part not in PRICE_LINES and joined[-1] not in PRICE_LINES and (len(joined[-1]) < 40 or len(part) < 25) and len(joined[-1]) + len(part) < 160:
             joined[-1] += ' ' + part
         else:
             joined.append(part)
@@ -120,6 +152,10 @@ def score(asr, text, samples, sr):
     stream.accept_waveform(sr, samples)
     asr.decode_stream(stream)
     want, heard = words(text), words(stream.result.text)
+    if text in PRICE_LINES:  # a price only passes if the right numbers are heard, with no stuttering
+        found = [float(x) for x in re.findall(r'\d+(?:\.\d+)?', stream.result.text.replace(',', ''))]
+        right = all(any(v in found for v in group) for group in PRICE_LINES[text])
+        return 1 if right and len(found) <= len(PRICE_LINES[text]) + 2 else 0
     if not want:
         return 1
     if len(heard) > len(want) * 1.8 + 6:
@@ -128,7 +164,7 @@ def score(asr, text, samples, sr):
     return sum(bool(difflib.get_close_matches(w, heard, 1, 0.7)) for w in want) / len(want)
 
 def speak(tts, cfg, asr, text, tries=4):
-    for _ in range(tries):
+    for _ in range(tries + 4 if text in PRICE_LINES else tries):
         audio = tts.generate(text, cfg)
         samples = np.asarray(audio.samples, dtype='float32')
         if score(asr, text, samples, audio.sample_rate) >= 0.55:
